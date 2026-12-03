@@ -1,0 +1,14 @@
+{
+  "name": "herdr-docker-overlay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "oxlint --deny-warnings",
+    "test": "node tools/check.mjs",
+    "check": "npm run lint && node tools/check.mjs",
+    "icons": "node tools/fetch-icons.mjs"
+  },
+  "devDependencies": {
+    "oxlint": "1.95.0"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "global": {
+    "cmd-l": "mod.open:herdr-docker-overlay"
+  }
+}

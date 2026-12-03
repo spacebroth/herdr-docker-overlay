@@ -1,0 +1,17 @@
+{
+  "place": "none",
+  "title": "Docker",
+  "overlay": {
+    "kind": "window",
+    "width": 1180,
+    "height": 780
+  },
+  "palette": [
+    {
+      "title": "Docker containers",
+      "command": "mod.open",
+      "args": { "name": "herdr-docker-overlay" },
+      "words": "docker containers compose stop start restart logs shell images"
+    }
+  ]
+}
