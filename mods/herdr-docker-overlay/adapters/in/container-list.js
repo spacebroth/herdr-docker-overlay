@@ -1,11 +1,7 @@
-import { SIZE, div, h_flex, v_flex, mark, glyphIcon, chip } from "./ui.js";
-import { dotIcon, imageIcon, COMPOSE_ICON, glyph } from "./icons.js";
+import { SIZE, div, h_flex, v_flex, mark, glyphIcon, chip, containerStatusIcon } from "./ui.js";
+import { imageIcon, COMPOSE_ICON, glyph } from "./icons.js";
 import { uptime, bareName } from "./format.js";
-import { isUp, canStart, canStop } from "../../core/domain/containers.js";
-
-function dot(t, state) {
-  return div().w(16).h(14).flex_none().flex().items_center().justify_center().child(mark(dotIcon(state), 12));
-}
+import { isUp, canStart, canStop, startupLabel, STARTING_LABEL } from "../../core/domain/containers.js";
 
 function rowActions(t, c, onAction) {
   const out = [];
@@ -35,8 +31,9 @@ function rowActions(t, c, onAction) {
   );
 }
 
-function containerRow(t, { c, selected, hovered, busy, onSelect, onAction }) {
+function containerRow(t, { c, selected, hovered, busy, composeStarting, onSelect, onAction }) {
   const up = isUp(c);
+  const startup = startupLabel(c, composeStarting);
   return h_flex()
     .id(`container-${c.id}`)
     .h(SIZE.row)
@@ -53,11 +50,14 @@ function containerRow(t, { c, selected, hovered, busy, onSelect, onAction }) {
     .cursor_pointer()
     .on_click((_e, cx) => onSelect(c, cx))
     .hover((s) => s.bg(selected ? t.selected : t.hover))
-    .child(dot(t, c.dot))
+    .child(div().w(16).h(14).flex_none().flex().items_center().justify_center()
+      .child(containerStatusIcon(t, c.dot, 12, startup)))
     .child(mark(imageIcon(c.image), SIZE.icon))
     .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(up ? t.foreground : t.muted).child(bareName(c.name)))
     .when(Boolean(busy), (el) => el.child(chip(t, busy, { color: t.accent })))
-    .when(!busy, (el) => el.child(div().flex_none().text_size(10.5).text_color(c.dot === "error" ? t.blocked : t.dim).child(uptime(c.status, c.runningFor))))
+    .when(!busy, (el) => el.child(div().flex_none().text_size(10.5)
+      .text_color(startup ? t.working : c.dot === "error" ? t.blocked : t.dim)
+      .child(startup ?? uptime(c.status, c.runningFor))))
     .when(!busy && (hovered || selected), (el) => el.child(rowActions(t, c, onAction)));
 }
 
@@ -126,6 +126,7 @@ export function containerList(t, state) {
             selected: c.id === selectedId,
             hovered: c.id === hoverId,
             busy: busy[c.id] ?? null,
+            composeStarting: projectBusy[c.project] === STARTING_LABEL,
             onSelect,
             onAction,
           }),

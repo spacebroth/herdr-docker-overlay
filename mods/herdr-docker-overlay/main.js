@@ -11,11 +11,13 @@ import { details, emptyDetails } from "./adapters/in/details.js";
 import { logsView, newLogScroll } from "./adapters/in/logs-view.js";
 import { call } from "./adapters/out/docker.js";
 import * as actions from "./core/domain/actions.js";
-import { parsePs, groupContainers, listRows, nextContainer, navigationDelta, summaryText } from "./core/domain/containers.js";
+import { parsePs, groupContainers, listRows, nextContainer, navigationDelta, summaryText, STARTING_LABEL } from "./core/domain/containers.js";
 import { parseStats, rates } from "./core/domain/stats.js";
 import { toRecords, appended, capped, sinceFor, afterStamp, stampAt, lastStamp, mergeStreams } from "./core/domain/logs.js";
 import { logPreferences, setLogPreference } from "./core/domain/log-preferences.js";
 import { snapshotView, scrollItemFor } from "./core/domain/view-state.js";
+import { DEFAULT_COMMAND, parseCommand, setResource, parseList } from "./core/domain/colima.js";
+import { dockerDaemon, parseCurrentContext } from "./core/domain/daemon.js";
 
 const PS_EVERY = 4000;
 const STATS_EVERY = 6000;
@@ -35,10 +37,18 @@ const COLLAPSED_KEY = "docker-manager.collapsed";
 const PROJECTS_KEY = "docker-manager.projects";
 const LOG_PREFERENCES_KEY = "docker-manager.log-preferences";
 const COMPOSE_TIMEOUT = 600000;
+const COLIMA_KEY = "docker-manager.colima-command";
+const COLIMA_CONTEXT_KEY = "docker-manager.remembered-colima";
+const COLIMA_EVERY = 10000;
 
 // Module data survives closing every copy, unlike a view and its native handles.
 // It is intentionally session-only: log output must not be persisted to disk.
 let lastOverlay = null;
+
+function dockerReachability(answer) {
+  if (answer.code === 0) return "online";
+  return actions.explain(answer).kind === "daemon" ? "offline" : "unknown";
+}
 
 export default class DockerManager extends View {
   init(_props, cx) {
@@ -69,6 +79,18 @@ export default class DockerManager extends View {
     this.query = "";
     this.searchInput = null;
     this.searchFocused = false;
+    this.daemon = { kind: "other", name: "Docker" };
+    this.dockerContext = null;
+    this.rememberedColima = shared(COLIMA_CONTEXT_KEY) === true;
+    this.colimaStatus = { state: "checking" };
+    this.colimaBusy = null;
+    this.colimaError = null;
+    this.colimaConfirmStop = false;
+    this.colimaOpen = false;
+    this.colimaInputFocused = false;
+    this.colimaSeq = 0;
+    this.colimaReadBusy = false;
+    this.colimaInputs = null;
 
     this.logsId = null;
     this.logPreferences = shared(LOG_PREFERENCES_KEY);
@@ -143,12 +165,166 @@ export default class DockerManager extends View {
     this.searchInput = input;
   }
 
+  makeColimaInputs() {
+    const saved = shared(COLIMA_KEY);
+    const command = InputState.new({ value: typeof saved === "string" && saved ? saved : DEFAULT_COMMAND });
+    const cpu = InputState.new({ placeholder: "Default" });
+    const memory = InputState.new({ placeholder: "Default" });
+    this.colimaInputs = { command, cpu, memory };
+    this.colimaSyncing = false;
+    for (const input of [command, cpu, memory]) {
+      input.on("focus", (_e, cx) => { this.colimaInputFocused = true; cx.notify(); });
+      input.on("blur", (_e, cx) => { this.colimaInputFocused = false; cx.notify(); });
+    }
+    const syncResources = () => {
+      try {
+        const parsed = parseCommand(command.value());
+        this.colimaSyncing = true;
+        cpu.set_value(parsed.cpu ?? "");
+        memory.set_value(parsed.memory ?? "");
+      } catch { /* Keep the previous values while the command is being edited. */ }
+      finally { this.colimaSyncing = false; }
+    };
+    command.on("change", (_e, cx) => {
+      if (this.colimaSyncing) return;
+      syncResources();
+      this.colimaError = null;
+      cx.notify();
+    });
+    for (const [key, input] of [["cpu", cpu], ["memory", memory]]) {
+      input.on("change", (_e, cx) => {
+        if (this.colimaSyncing) return;
+        try {
+          const next = setResource(command.value(), key, input.value());
+          this.colimaSyncing = true;
+          command.set_value(next);
+          this.colimaError = null;
+        } catch (e) { this.colimaError = e.message; }
+        finally { this.colimaSyncing = false; }
+        cx.notify();
+      });
+    }
+    syncResources();
+  }
+
+  saveColima() {
+    const text = this.colimaInputs.command.value().trim();
+    const parsed = parseCommand(text);
+    for (const key of ["cpu", "memory"]) {
+      const value = this.colimaInputs[key].value().trim();
+      if (value !== (parsed[key] ?? "")) throw new Error(`Check the ${key === "cpu" ? "CPU" : "RAM"} value before saving.`);
+    }
+    setShared(COLIMA_KEY, text);
+    return text;
+  }
+
+  saveColimaAction(cx) {
+    try { this.saveColima(); this.colimaError = null; }
+    catch (e) { this.colimaError = e.message; }
+    cx.notify();
+  }
+
+  async currentDockerContext() {
+    const result = await call(actions.contexts(), 5000);
+    if (result.code !== 0) return null;
+    try { return parseCurrentContext(result.stdout); }
+    catch { return null; }
+  }
+
+  updateDaemon(context, answer) {
+    const previous = this.daemon.kind;
+    this.dockerContext = context;
+    this.daemon = dockerDaemon(context, {
+      reachability: dockerReachability(answer),
+      rememberedColima: this.rememberedColima,
+    });
+    if (context && this.daemon.rememberColima !== this.rememberedColima) {
+      this.rememberedColima = this.daemon.rememberColima;
+      try { setShared(COLIMA_CONTEXT_KEY, this.rememberedColima); } catch { /* Keep it for this window. */ }
+    }
+    if (previous === this.daemon.kind) return;
+    if (this.daemon.kind === "colima") {
+      if (!this.colimaInputs) this.makeColimaInputs();
+    } else {
+      this.colimaOpen = false;
+      this.colimaInputFocused = false;
+      this.colimaConfirmStop = false;
+      this.colimaStatus = { state: "checking" };
+      this.colimaError = null;
+      this.colimaSeq++;
+      this.colimaReadBusy = false;
+    }
+  }
+
+  readColima(cx) {
+    if (this.daemon.kind !== "colima" || this.colimaReadBusy || this.colimaBusy || !this.visible()) return;
+    this.colimaReadBusy = true;
+    const seq = ++this.colimaSeq;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await call({ command: "colima", args: ["list", "--profile", "default", "--json"] }, PS_TIMEOUT);
+        if (seq !== this.colimaSeq) return;
+        if (result.code !== 0) {
+          this.colimaStatus = { state: "missing" };
+          this.colimaError = result.stderr?.trim() || "Could not read Colima status.";
+        } else {
+          try { this.colimaStatus = parseList(result.stdout); }
+          catch { this.colimaStatus = { state: "unknown" }; this.colimaError = "Could not parse Colima status."; }
+        }
+      } finally {
+        if (seq === this.colimaSeq) this.colimaReadBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  actColima(kind, cx) {
+    if (this.daemon.kind !== "colima" || this.colimaBusy) return;
+    if (this.colimaStatus.state !== (kind === "start" ? "stopped" : "running")) return;
+    if (kind === "stop" && !this.colimaConfirmStop) {
+      this.colimaConfirmStop = true;
+      cx.notify();
+      return;
+    }
+    let args;
+    try {
+      if (kind === "start") args = ["start", ...parseCommand(this.saveColima()).args, "--profile", "default"];
+      else args = ["stop", "--profile", "default"];
+    } catch (e) { this.colimaError = e.message; cx.notify(); return; }
+    this.colimaConfirmStop = false;
+    this.colimaBusy = kind === "start" ? "Starting…" : "Stopping…";
+    this.colimaError = null;
+    this.colimaSeq++;
+    this.colimaReadBusy = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const context = await this.currentDockerContext();
+      let daemon = dockerDaemon(context);
+      const fallback = { reachability: "offline", rememberedColima: this.rememberedColima };
+      if (daemon.kind !== "colima" && dockerDaemon(context, fallback).kind === "colima") {
+        const answer = await call(actions.ps(), PS_TIMEOUT);
+        daemon = dockerDaemon(context, { ...fallback, reachability: dockerReachability(answer) });
+      }
+      if (daemon.kind === "colima") {
+        const result = await call({ command: "colima", args }, COMPOSE_TIMEOUT);
+        if (result.code !== 0) this.colimaError = result.stderr?.trim() || result.stdout?.trim() || `Colima ${kind} failed.`;
+      } else {
+        this.actionError = "The active Docker connection changed. No Colima command was run.";
+      }
+      this.colimaBusy = null;
+      this.colimaStatus = { state: "checking" };
+      this.readNow(cx);
+      this.readLogs(cx);
+    });
+  }
+
 
   startClocks(cx) {
     cx.timer.every(PS_EVERY, (cx) => this.readPs(cx));
     cx.timer.every(STATS_EVERY, (cx) => this.readStats(cx));
     cx.timer.every(LOGS_EVERY, (cx) => this.readLogs(cx));
     cx.timer.every(PRESENCE_EVERY, (cx) => this.resumeIfNeeded(cx));
+    cx.timer.every(COLIMA_EVERY, (cx) => this.readColima(cx));
     cx.timer.after(0, (cx) => this.readPs(cx));
     cx.timer.after(FIRST_LOOK, (cx) => {
       if (!this.ready) this.readPs(cx);
@@ -163,8 +339,13 @@ export default class DockerManager extends View {
     const seq = ++this.psSeq;
     cx.spawn(async (cx) => {
       try {
-        const answer = await call(actions.ps(), PS_TIMEOUT);
+        const [answer, context] = await Promise.all([
+          call(actions.ps(), PS_TIMEOUT),
+          this.currentDockerContext(),
+        ]);
         if (seq !== this.psSeq) return; // a newer read is on its way: this one is old news
+        this.updateDaemon(context, answer);
+        if (this.colimaStatus.state === "checking") this.readColima(cx);
         if (answer.code !== 0) {
           const text = actions.explain(answer).text;
           if (text === this.error) return; // the same daemon, down: nothing to redraw
@@ -182,9 +363,10 @@ export default class DockerManager extends View {
         const changed = this.error !== null || signature(next) !== signature(this.containers);
         this.error = null;
         this.ready = true;
-        this.containers = next;
         this.updatedAt = Date.now();
+        // Keep the rows and selected container pointing at the same objects for optimistic actions.
         if (!changed) return;
+        this.containers = next;
         this.groups = groupContainers(this.containers, this.projects);
         this.rows = listRows(this.groups, { query: this.query, collapsed: this.collapsed });
         if (this.keepSelection()) this.readLogs(cx);
@@ -348,6 +530,7 @@ export default class DockerManager extends View {
       this.readPs(cx);
       this.readStats(cx);
       this.readLogs(cx);
+      this.readColima(cx);
       this.force = false;
     } else if (!visible) {
       this.hidden = true;
@@ -503,7 +686,7 @@ export default class DockerManager extends View {
     }
     if (this.projectBusy[p.name] || this.containers.some((c) => c.project === p.name && this.busy[c.id])) return;
     this.confirmDown = null;
-    this.projectBusy[p.name] = kind === "up" ? "Starting…" : "Taking down…";
+    this.projectBusy[p.name] = kind === "up" ? STARTING_LABEL : "Taking down…";
     this.actionError = null;
     cx.notify();
     cx.spawn(async (cx) => {
@@ -611,6 +794,7 @@ export default class DockerManager extends View {
     this.logsWait = false;
     this.readNow(cx);
     this.readLogs(cx);
+    this.readColima(cx);
   }
 
   openShell(c) {
@@ -650,6 +834,30 @@ export default class DockerManager extends View {
       query: this.query,
       field: this.searchInput ? Input.new(this.searchInput).h(24).px(2).rounded(6).bg(t.background).text_size(12).text_color(t.foreground) : null,
       focused: this.searchFocused,
+      daemon: {
+        name: this.daemon.name,
+        context: this.dockerContext?.name,
+        state: !this.ready ? "checking" : this.error ? "unavailable" : "available",
+      },
+      colima: this.daemon.kind === "colima" ? {
+        status: this.colimaStatus,
+        docker: !this.ready ? "Checking…" : this.error ? "Unavailable" : "Available",
+        busy: this.colimaBusy,
+        error: this.colimaError,
+        confirmingStop: this.colimaConfirmStop,
+        open: this.colimaOpen,
+        onOpenChange: (open, cx) => {
+          this.colimaOpen = open;
+          if (!open) this.colimaConfirmStop = false;
+          cx.notify();
+        },
+        commandInput: this.colimaInputs?.command,
+        cpuInput: this.colimaInputs?.cpu,
+        memoryInput: this.colimaInputs?.memory,
+        onSave: (_e, cx) => this.saveColimaAction(cx),
+        onStart: (_e, cx) => this.actColima("start", cx),
+        onStop: (_e, cx) => this.actColima("stop", cx),
+      } : null,
       actionError: this.actionError,
       updatedAt: this.updatedAt ? agoText(Math.round((Date.now() - this.updatedAt) / 1000)) : "",
       onRefresh: (_e, cx) => this.refresh(cx),
@@ -695,6 +903,7 @@ export default class DockerManager extends View {
               stats: this.stats[sel.name],
               busy: Boolean(this.busy[sel.id] || this.projectBusy[sel.project]),
               busyLabel: this.busy[sel.id]?.label ?? this.projectBusy[sel.project] ?? null,
+              composeStarting: this.projectBusy[sel.project] === STARTING_LABEL,
               confirmingRemove: this.confirmRemove === sel.id,
               detailsHidden: this.detailsHidden,
               onToggleDetails: (cx) => { this.detailsHidden = !this.detailsHidden; cx.notify(); },
@@ -750,6 +959,7 @@ export default class DockerManager extends View {
   }
 
   keys(e, cx) {
+    if (this.colimaInputFocused) return;
     if (e.key === "escape") {
       if (this.query) {
         this.query = "";
@@ -803,13 +1013,13 @@ export default class DockerManager extends View {
 
 function pendingState(kind) {
   if (kind === "stop") return { state: "exited", status: "Stopped", dot: "stopped" };
-  if (kind === "start") return { state: "running", status: "Starting", dot: "running" };
+  if (kind === "start") return { state: "starting", status: "Starting", dot: "warning" };
   if (kind === "restart") return { state: "restarting", status: "Restarting", dot: "warning" };
   return { state: "removing", status: "Removing", dot: "warning" };
 }
 
 function busyWord(kind) {
-  return { start: "Starting…", stop: "Stopping…", restart: "Restarting…", remove: "Removing…" }[kind] ?? "Working…";
+  return { start: STARTING_LABEL, stop: "Stopping…", restart: "Restarting…", remove: "Removing…" }[kind] ?? "Working…";
 }
 
 function agoText(seconds) {

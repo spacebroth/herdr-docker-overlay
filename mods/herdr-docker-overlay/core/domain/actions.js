@@ -6,6 +6,10 @@ export function ps() {
   return { command: "docker", args: ["ps", "-a", "--no-trunc", "--format", PS_TEMPLATE] };
 }
 
+export function contexts() {
+  return { command: "docker", args: ["context", "ls", "--format", "{{json .}}"] };
+}
+
 // `docker stats --no-stream` for the containers that are up. docker takes no argument and
 // reads every container when none is named; naming them leaves the stopped ones out.
 export function stats(names) {
@@ -75,7 +79,7 @@ export function explain(error) {
   const text = `${error?.stderr ?? ""}\n${error?.stdout ?? ""}\n${error?.message ?? ""}`.trim();
   const first = text.split("\n").find((l) => l.trim()) ?? "";
   if (/failed to connect to the docker API|Cannot connect to the Docker daemon|docker daemon is not running/i.test(text)) {
-    return { kind: "daemon", text: "Docker isn't running. Start Docker Desktop, then press Refresh." };
+    return { kind: "daemon", text: "Docker isn't reachable. Start your Docker daemon, then press Refresh." };
   }
   if (error?.code === "ENOENT" || /command not found|not found in \$PATH|^(?:spawn )?docker.*no such file or directory/i.test(first)) {
     return { kind: "missing", text: "The docker command was not found. Install Docker, or put it on PATH." };

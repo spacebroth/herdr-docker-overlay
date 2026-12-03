@@ -1,8 +1,9 @@
 import { svg } from "gpui-kit";
 import { SIZE, div, h_flex, glyphIcon } from "./ui.js";
 import { glyph } from "./icons.js";
+import { colimaControl } from "./colima.js";
 
-export function header(t, { counts, query, field, focused, actionError, updatedAt, onRefresh, onClose, onAddCompose, sidebarHidden = false, onToggleSidebar }) {
+export function header(t, { counts, query, field, focused, actionError, updatedAt, onRefresh, onClose, onAddCompose, sidebarHidden = false, onToggleSidebar, colima = null, daemon = null }) {
   return h_flex()
     .id("dm-header")
     .h(SIZE.header)
@@ -23,6 +24,8 @@ export function header(t, { counts, query, field, focused, actionError, updatedA
         .child(svg(glyph(sidebarHidden ? "chevron-right" : "chevron-left")).size(SIZE.icon).flex_none()),
     )
     .child(div().text_size(11.5).text_color(t.dim).child(counts))
+    .when(Boolean(colima), (el) => el.child(colimaControl(t, colima)))
+    .when(!colima && Boolean(daemon), (el) => el.child(daemonIndicator(t, daemon)))
     .child(h_flex().flex_1())
     .when(Boolean(actionError), (el) =>
       el.child(
@@ -72,6 +75,16 @@ export function header(t, { counts, query, field, focused, actionError, updatedA
         .child(glyphIcon(glyph("close"), 13, t.dim))
         .on_click(onClose),
     );
+}
+
+function daemonIndicator(t, { name, context, state }) {
+  const label = { available: "Available", unavailable: "Unavailable", checking: "Checking…" }[state];
+  const color = { available: t.accent, unavailable: t.blocked, checking: t.dim }[state];
+  const caption = name === "Docker" && context && context !== "default" ? `Docker (${context})` : name;
+  const hint = `${name}: ${label}${context ? `\nContext: ${context}` : ""}`;
+  return h_flex().id("dm-daemon").h(26).px(7).gap(6).items_center().min_w(0).tooltip(hint)
+    .child(div().size(7).rounded(4).bg(color).flex_none())
+    .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(`${caption} · ${label}`));
 }
 
 function searchField(t, { query, field, focused }) {

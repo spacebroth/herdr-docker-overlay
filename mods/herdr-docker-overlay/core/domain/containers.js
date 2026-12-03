@@ -36,6 +36,17 @@ export function dotOf(c) {
   return DOT[c.state] ?? "stopped";
 }
 
+export const STARTING_LABEL = "Starting…";
+
+export function startupLabel(c, composeStarting = false) {
+  if (c.state === "restarting") return "Restarting…";
+  if (c.state === "starting" || (c.state === "created" && composeStarting)) return STARTING_LABEL;
+  if (c.state === "running" && (c.health === "starting" || (!c.health && /\(health: starting\)/i.test(c.status)))) {
+    return STARTING_LABEL;
+  }
+  return null;
+}
+
 // Running or not: only "running" takes a Terminal, Stop and Restart; "paused" and
 // "restarting" are in between, so they are not "up".
 export const isUp = (c) => c.state === "running";

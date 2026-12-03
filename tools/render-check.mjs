@@ -70,6 +70,8 @@ export default class Probe extends View {
     const containers = parsePs(ROWS.join("\\n"));
     const groups = groupContainers(containers);
     const [postgres, app, wiremock] = containers;
+    const warmingUp = { ...wiremock, health: "starting", status: "Up 2 seconds (health: starting)" };
+    const warmingGroups = groupContainers([warmingUp]);
     const stats = rates(parseStats(STATS)[postgres.name], null, 0);
     const list = (state) => containerList(t, {
       groups,
@@ -96,16 +98,20 @@ export default class Probe extends View {
         updatedAt: "2 s ago",
         onRefresh: noop,
         onClose: noop,
+        daemon: { name: "Docker Desktop", context: "desktop-linux", state: "unavailable" },
       }))
       .child(header(t, {
         counts: "3 running · 3 total", query: "", field: null, focused: false,
         actionError: null, updatedAt: "", sidebarHidden: true, onToggleSidebar: noop,
         onRefresh: noop, onClose: noop,
+        colima: { status: { state: "running", cpu: 2, memory: 2 }, docker: "Available",
+          busy: null, error: null, open: true, onSave: noop, onStart: noop, onStop: noop },
       }))
       // Every row shape: selected, hovered (which is where the action buttons appear), busy,
       // grouped, standalone, and the two states that show no rows at all.
       .child(list({ selectedId: postgres.id, hoverId: app.id }))
       .child(list({ hoverId: wiremock.id, busy: { [wiremock.id]: "Restarting…" } }))
+      .child(list({ groups: warmingGroups, rows: listRows(warmingGroups) }))
       .child(list({ collapsed: new Set(groups.map((g) => g.name)) }))
       .child(list({ confirmDown: "aiacc-worker", onProjectAction: noop }))
       .child(list({ projectBusy: { "aiacc-worker": "Building…" }, onProjectAction: noop }))
@@ -118,6 +124,7 @@ export default class Probe extends View {
       .child(details(t, { c: postgres, stats, busy: false, confirmingRemove: false, detailsHidden: true, onToggleDetails: noop, home: "/Users/me", onAction: noop, onCopy: noop, onConfirmRemove: noop, onCancelRemove: noop }))
       .child(details(t, { c: app, stats: null, busy: true, busyLabel: "Restarting…", confirmingRemove: true, home: "/Users/me", onAction: noop, onCopy: noop, onConfirmRemove: noop, onCancelRemove: noop }))
       .child(details(t, { c: wiremock, stats: null, busy: false, confirmingRemove: false, home: null, onAction: noop, onCopy: noop, onConfirmRemove: noop, onCancelRemove: noop }))
+      .child(details(t, { c: warmingUp, stats: null, busy: false, confirmingRemove: false, home: null, onAction: noop, onCopy: noop, onConfirmRemove: noop, onCancelRemove: noop }))
       .child(emptyDetails(t, { ready: true, error: null }))
       .child(emptyDetails(t, { ready: false, error: null }))
       .child(emptyDetails(t, { ready: true, error: "Cannot connect to the Docker daemon." }))

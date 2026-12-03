@@ -18,6 +18,25 @@ node install.mjs
 Open the window with **Cmd+L** or search for `docker` in the Herdr command palette.
 If Cmd+L is already bound to another command, the installer leaves it unchanged.
 
+## Docker daemon
+
+The header follows the Docker connection used by the container list. Docker Desktop
+and other daemons display their availability and context without needing any settings.
+For the detected default Colima profile, hover for its resources or click for Start,
+Stop, and configuration. Start remains available if stopping Colima removes its
+context and Docker falls back to an unavailable default socket. Stopping Colima also
+stops its containers and requires confirmation. The editable start command defaults to:
+
+```sh
+colima start --arch aarch64 --vm-type=vz --vz-rosetta --mount-type=virtiofs --cpu 2 --memory 2
+```
+
+CPU and RAM (GiB) can also be edited separately. Save the command or start Colima to
+persist it; resource changes apply on the next start. Arguments are passed directly to
+Colima, not through a shell, so shell operators and expansions are unsupported. This
+control manages only the default profile. Colima may activate its Docker context on
+startup unless configured otherwise in the command.
+
 ## Containers
 
 The plugin automatically discovers running and stopped containers. Compose containers

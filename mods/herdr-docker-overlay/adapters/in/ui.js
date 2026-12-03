@@ -1,5 +1,6 @@
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { dotIcon } from "./icons.js";
 
 export const SIZE = {
   row: 30,
@@ -120,6 +121,12 @@ export function mark(path, size = SIZE.icon + 2) {
 export function glyphIcon(path, size = 12, color = null) {
   const icon = svg(path).size(size).flex_none();
   return color ? icon.text_color(color) : icon;
+}
+
+export function containerStatusIcon(t, dot, size, startup) {
+  return startup
+    ? glyphIcon(dotIcon("starting"), size, t.working).spin(850)
+    : mark(dotIcon(dot), size);
 }
 
 export { div, h_flex, v_flex };

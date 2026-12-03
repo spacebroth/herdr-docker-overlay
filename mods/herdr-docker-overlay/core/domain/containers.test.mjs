@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import {
   PS_TEMPLATE, parsePs, parseLine, parsePorts, portSummary, shortImage, dotOf, groupContainers,
-  listRows, nextContainer, navigationDelta, summary, summaryText, STANDALONE, isUp, canStart, canStop,
+  listRows, nextContainer, navigationDelta, summary, summaryText, STANDALONE, isUp, canStart, canStop, startupLabel,
 } from "./containers.js";
 
 // One real line: a compose service, healthy, published on IPv4 and IPv6.
@@ -138,6 +138,22 @@ const CLEAN_EXIT = [
   assert.equal(canStart({ state: "exited" }), true);
   assert.equal(canStart({ state: "created" }), true);
   assert.equal(canStart({ state: "running" }), false);
+}
+
+// Only known startup transitions animate; terminal states keep their status indicators.
+{
+  assert.equal(startupLabel({ state: "starting", health: "unhealthy" }), "Starting…");
+  assert.equal(startupLabel({ state: "restarting" }), "Restarting…");
+  assert.equal(startupLabel({ state: "created" }, true), "Starting…");
+  assert.equal(startupLabel({ state: "created" }), null);
+  const checking = parseLine(HEALTHY.replace("(healthy)", "(health: starting)").replace("\thealthy\t", "\tstarting\t").split("\t"));
+  assert.equal(startupLabel(checking), "Starting…");
+  assert.equal(startupLabel({ ...checking, health: null }), "Starting…");
+  assert.equal(startupLabel({ ...checking, health: "unhealthy" }), null);
+  assert.equal(startupLabel(parseLine(HEALTHY.split("\t")), true), null);
+  assert.equal(startupLabel(parseLine(PLAIN.split("\t")), true), null);
+  assert.equal(startupLabel(parseLine(STOPPED.split("\t")), true), null);
+  assert.equal(startupLabel({ state: "paused", health: "starting" }), null);
 }
 
 // Grouping: compose projects first by name, standalone last, the running rows above the

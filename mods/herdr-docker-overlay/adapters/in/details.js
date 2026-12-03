@@ -1,7 +1,7 @@
-import { SIZE, div, h_flex, v_flex, mark, chip, button, section, fact, meter } from "./ui.js";
-import { dotIcon, imageIcon, glyph } from "./icons.js";
+import { SIZE, div, h_flex, v_flex, mark, chip, button, section, fact, meter, containerStatusIcon } from "./ui.js";
+import { imageIcon, glyph } from "./icons.js";
 import { bytesText, rateText, percentText, tildify, anyHost } from "./format.js";
-import { isUp, canStart, canStop } from "../../core/domain/containers.js";
+import { isUp, canStart, canStop, startupLabel } from "../../core/domain/containers.js";
 
 const DOT_COLOR = { running: "done", stopped: "dim", error: "blocked", warning: "working", paused: "working" };
 
@@ -16,8 +16,9 @@ function statusWord(c) {
   return c.state;
 }
 
-function head(t, { c, busy, busyLabel, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }) {
+function head(t, { c, busy, busyLabel, composeStarting, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }) {
   const up = isUp(c);
+  const startup = startupLabel(c, composeStarting);
   const canRun = canStop(c);
   const startable = canStart(c);
   return v_flex().gap(10)
@@ -28,8 +29,9 @@ function head(t, { c, busy, busyLabel, confirmingRemove, detailsHidden, onToggle
           .child(h_flex().gap(8).items_center().min_w(0)
             .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(c.name.replace(/^\//, "")))
             .child(h_flex().gap(5).flex_none().items_center()
-              .child(mark(dotIcon(c.dot), 10))
-              .child(div().text_size(11.5).text_color(t[DOT_COLOR[c.dot]] ?? t.muted).child(busyLabel ?? statusWord(c)))))
+              .child(containerStatusIcon(t, c.dot, 10, startup))
+              .child(div().text_size(11.5).text_color(startup ? t.working : t[DOT_COLOR[c.dot]] ?? t.muted)
+                .child(startup ?? (composeStarting ? null : busyLabel) ?? statusWord(c)))))
           .child(div().truncate().text_size(11.5).text_color(t.dim).child(c.status || c.state))),
     )
     .child(
@@ -112,7 +114,7 @@ function resources(t, { c, stats }) {
     );
 }
 
-export function details(t, { c, stats, busy, busyLabel = null, confirmingRemove, detailsHidden = false, onToggleDetails = () => {}, onAction, onCopy, onConfirmRemove, onCancelRemove, home }) {
+export function details(t, { c, stats, busy, busyLabel = null, composeStarting = false, confirmingRemove, detailsHidden = false, onToggleDetails = () => {}, onAction, onCopy, onConfirmRemove, onCancelRemove, home }) {
   const facts = [
     fact(t, "Image", c.image, { mono: true }),
     fact(t, "ID", c.id.slice(0, 12), { mono: true }),
@@ -120,7 +122,7 @@ export function details(t, { c, stats, busy, busyLabel = null, confirmingRemove,
   if (c.project) facts.push(fact(t, "Project", c.service ? `${c.project} / ${c.service}` : c.project));
   if (c.workdir) facts.push(fact(t, "Folder", tildify(c.workdir, home), { mono: true }));
   return v_flex().gap(14)
-    .child(head(t, { c, busy, busyLabel, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }))
+    .child(head(t, { c, busy, busyLabel, composeStarting, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }))
     .when(!detailsHidden, (el) => el
       .child(section(t, "Resources", [resources(t, { c, stats })]))
       .child(section(t, "Ports", [portChips(t, c.ports, onCopy)]))
