@@ -74,8 +74,8 @@ displayed logs are restored. The position in older logs is restored approximatel
 - **Down** asks for confirmation, then stops and removes the project's containers and
   networks, but not its images or volumes. Anonymous volumes remain on disk but are not
   automatically reattached by the next Up.
-- **Rebuild** builds the selected service's image without restarting its container.
-  Use the project's **Up** action to apply the image.
+- **Rebuild** offers **Build only** to leave containers as they are, or **Build & apply**
+  to recreate only the selected service after a successful build. Press **Esc** to cancel.
 - **+ Compose** adds a project from selected files. Use **×** to remove a saved project
   with no containers from the list.
 

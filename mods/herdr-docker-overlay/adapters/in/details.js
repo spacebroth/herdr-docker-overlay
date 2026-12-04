@@ -16,11 +16,12 @@ function statusWord(c) {
   return c.state;
 }
 
-function head(t, { c, busy, busyLabel, composeStarting, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }) {
+function head(t, { c, busy, busyLabel, composeStarting, canRebuild, rebuilding, confirmingRebuild, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }) {
   const up = isUp(c);
   const startup = startupLabel(c, composeStarting);
   const canRun = canStop(c);
   const startable = canStart(c);
+  const showRebuild = canRebuild && !c.oneoff;
   return v_flex().gap(10)
     .child(
       h_flex().gap(10).items_center()
@@ -39,7 +40,36 @@ function head(t, { c, busy, busyLabel, composeStarting, confirmingRemove, detail
         .when(startable, (el) => el.child(button(t, { id: "act-start", icon: glyph("play"), label: "Start", primary: true, disabled: busy, onClick: (_e, cx) => onAction("start", c, cx) })))
         .when(canRun, (el) => el.child(button(t, { id: "act-stop", icon: glyph("stop"), label: "Stop", disabled: busy, onClick: (_e, cx) => onAction("stop", c, cx) })))
         .when(canRun || startable, (el) => el.child(button(t, { id: "act-restart", icon: glyph("restart"), label: "Restart", disabled: busy, onClick: (_e, cx) => onAction("restart", c, cx) })))
-        .when(Boolean(c.project && c.service && !c.oneoff), (el) => el.child(button(t, { id: "act-rebuild", icon: glyph("refresh"), label: "Rebuild", disabled: busy, tooltip: "Build this Compose service's image; does not restart containers", onClick: (_e, cx) => onAction("rebuild", c, cx) })))
+        .when(showRebuild && !confirmingRebuild, (el) =>
+          el.child(button(t, {
+            id: "act-rebuild",
+            icon: glyph("refresh"),
+            spinning: rebuilding,
+            label: "Rebuild",
+            disabled: busy,
+            tooltip: "Build this service's image, with the option to apply it",
+            onClick: (_e, cx) => onAction("rebuild", c, cx),
+          })),
+        )
+        .when(showRebuild && confirmingRebuild, (el) =>
+          el.child(
+            h_flex().gap(4).items_center()
+              .child(button(t, {
+                id: "act-build-only",
+                label: "Build only",
+                disabled: busy,
+                tooltip: "Build the image and leave the container as is. Esc to cancel.",
+                onClick: (_e, cx) => onAction("build-only", c, cx),
+              }))
+              .child(button(t, {
+                id: "act-build-apply",
+                label: "Build & apply",
+                disabled: busy,
+                tooltip: "Build the image and recreate this service on it. Esc to cancel.",
+                onClick: (_e, cx) => onAction("build-apply", c, cx),
+              })),
+          ),
+        )
         .when(up, (el) => el.child(button(t, { id: "act-shell", icon: glyph("terminal"), label: "Terminal", disabled: busy, tooltip: "Open a shell in this container, in a new tab", onClick: (_e, cx) => onAction("shell", c, cx) })))
         .when(up, (el) => el.child(button(t, { id: "act-logs-term", icon: glyph("logs"), label: "Follow logs", disabled: busy, tooltip: "docker logs -f in a new tab", onClick: (_e, cx) => onAction("logs-terminal", c, cx) })))
         .when(!confirmingRemove, (el) =>
@@ -114,7 +144,7 @@ function resources(t, { c, stats }) {
     );
 }
 
-export function details(t, { c, stats, busy, busyLabel = null, composeStarting = false, confirmingRemove, detailsHidden = false, onToggleDetails = () => {}, onAction, onCopy, onConfirmRemove, onCancelRemove, home }) {
+export function details(t, { c, stats, busy, busyLabel = null, composeStarting = false, canRebuild = false, rebuilding = false, confirmingRebuild = false, confirmingRemove, detailsHidden = false, onToggleDetails = () => {}, onAction, onCopy, onConfirmRemove, onCancelRemove, home }) {
   const facts = [
     fact(t, "Image", c.image, { mono: true }),
     fact(t, "ID", c.id.slice(0, 12), { mono: true }),
@@ -122,7 +152,7 @@ export function details(t, { c, stats, busy, busyLabel = null, composeStarting =
   if (c.project) facts.push(fact(t, "Project", c.service ? `${c.project} / ${c.service}` : c.project));
   if (c.workdir) facts.push(fact(t, "Folder", tildify(c.workdir, home), { mono: true }));
   return v_flex().gap(14)
-    .child(head(t, { c, busy, busyLabel, composeStarting, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }))
+    .child(head(t, { c, busy, busyLabel, composeStarting, canRebuild, rebuilding, confirmingRebuild, confirmingRemove, detailsHidden, onToggleDetails, onAction, onConfirmRemove, onCancelRemove }))
     .when(!detailsHidden, (el) => el
       .child(section(t, "Resources", [resources(t, { c, stats })]))
       .child(section(t, "Ports", [portChips(t, c.ports, onCopy)]))

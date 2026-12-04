@@ -35,7 +35,7 @@ export function iconButton(t, { id, icon, tooltip, color = null, danger = false,
     .child(svg(icon).size(SIZE.icon).flex_none());
 }
 
-export function button(t, { id, icon, label, primary = false, danger = false, disabled = false, tooltip, onClick }) {
+export function button(t, { id, icon, label, primary = false, danger = false, disabled = false, spinning = false, tooltip, onClick }) {
   const bg = disabled ? t.raised : danger ? t.blocked : primary ? t.solid : t.raised;
   const fg = disabled ? t.dim : danger ? t.solid_foreground : primary ? t.solid_foreground : t.foreground;
   return h_flex()
@@ -56,7 +56,10 @@ export function button(t, { id, icon, label, primary = false, danger = false, di
     // handed on rather than swallowed here.
     .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88).bg(danger ? t.blocked : primary ? t.solid : t.hover)).on_click(onClick))
     .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
-    .when(Boolean(icon), (el) => el.child(svg(icon).size(13).flex_none()))
+    .when(Boolean(icon), (el) => {
+      const symbol = glyphIcon(icon, 13, spinning ? t.working : null);
+      return el.child(spinning ? symbol.spin(850) : symbol);
+    })
     .child(label);
 }
 

@@ -40,9 +40,9 @@ The position in older logs is restored approximately.
 containers and networks. Down does not remove images or volumes; anonymous volumes remain
 on disk but are not automatically reattached by the next Up.
 
-**Rebuild** builds the selected service's image without restarting its container. Use
-**Up** to apply the image. **+ Compose** adds a project from selected files, and **×**
-forgets a saved project that has no containers.
+**Rebuild** offers **Build only** or **Build & apply**, which recreates the selected
+service after a successful build. Press **Esc** to cancel. **+ Compose** adds a project
+from selected files, and **×** forgets a saved project that has no containers.
 
 The plugin remembers discovered Compose file locations. Profiles and environment
 variables supplied only during the original launch are not automatically restored.

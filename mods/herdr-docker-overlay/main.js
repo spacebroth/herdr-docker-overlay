@@ -37,6 +37,7 @@ const COLLAPSED_KEY = "docker-manager.collapsed";
 const PROJECTS_KEY = "docker-manager.projects";
 const LOG_PREFERENCES_KEY = "docker-manager.log-preferences";
 const COMPOSE_TIMEOUT = 600000;
+const APPLYING_LABEL = "Applying…";
 const COLIMA_KEY = "docker-manager.colima-command";
 const COLIMA_CONTEXT_KEY = "docker-manager.remembered-colima";
 const COLIMA_EVERY = 10000;
@@ -50,6 +51,12 @@ function dockerReachability(answer) {
   return actions.explain(answer).kind === "daemon" ? "offline" : "unknown";
 }
 
+async function serviceHasBuild(project, service) {
+  const config = await call(actions.compose(project, ["config", "--format", "json", service]), PS_TIMEOUT);
+  if (config.code !== 0) throw new Error(actions.explain(config).text);
+  return Boolean(JSON.parse(config.stdout).services?.[service]?.build);
+}
+
 export default class DockerManager extends View {
   init(_props, cx) {
     this.isOverlay = Boolean(props()?.overlay);
@@ -59,16 +66,20 @@ export default class DockerManager extends View {
     this.sidebarHidden = false;
     this.detailsHidden = false;
     this.projectBusy = {};
+    this.rebuildingServices = new Map(); // project → service whose image is being built
+    this.buildAvailability = new WeakMap(); // project config → service build checks
     this.confirmDown = null;
     this.groups = groupContainers([], this.projects);
     this.rows = [];
     this.error = null;          // docker is not reachable, in the words a person reads
     this.updatedAt = 0;         // when the last good read answered
     this.selectedId = null;     // the container the right column shows
+    this.applySelection = null; // the selected container being recreated by Build & apply
     this.hoverId = null;        // the row under the pointer
     this.busy = {};             // id → the action running against it: { kind, label, fake, undo, token }
     this.actionToken = 0;       // one press per container; a later press wins
     this.confirmRemove = null;  // the id waiting for a second press
+    this.confirmRebuild = null; // the container waiting for a build choice
     this.actionError = null;    // what the last action said when it failed
     this.stats = {};            // name → the last stats record, with its rates
     this.statsAt = 0;           // when the stats last answered
@@ -136,6 +147,7 @@ export default class DockerManager extends View {
       cx.timer.after(0, (cx) => {
         this.readStats(cx);
         this.readLogs(cx);
+        this.readBuildAvailability(cx);
       });
     }
     this.handle.focus();
@@ -364,12 +376,15 @@ export default class DockerManager extends View {
         this.error = null;
         this.ready = true;
         this.updatedAt = Date.now();
-        // Keep the rows and selected container pointing at the same objects for optimistic actions.
-        if (!changed) return;
-        this.containers = next;
-        this.groups = groupContainers(this.containers, this.projects);
-        this.rows = listRows(this.groups, { query: this.query, collapsed: this.collapsed });
-        if (this.keepSelection()) this.readLogs(cx);
+        if (changed) {
+          // Keep the rows and selected container pointing at the same objects for optimistic actions.
+          this.containers = next;
+          this.groups = groupContainers(this.containers, this.projects);
+          this.rows = listRows(this.groups, { query: this.query, collapsed: this.collapsed });
+        }
+        // Apply may have finished without changing the list since the last poll.
+        if ((changed || this.applySelection) && this.keepSelection()) this.readLogs(cx);
+        this.readBuildAvailability(cx);
       } finally {
         // An answer a newer read has overtaken must not free the gate that read is using.
         if (seq === this.psSeq) this.psBusy = false;
@@ -558,12 +573,19 @@ export default class DockerManager extends View {
   }
 
   keepSelection() {
+    const previous = this.applySelection;
+    // Compose can briefly remove the selected replica before its replacement is visible.
+    if (previous && this.projectBusy[previous.project] === APPLYING_LABEL) return false;
+    this.applySelection = null;
     if (this.selectedId && this.byId(this.selectedId)) return false;
-    const flat = this.containers.slice().sort((a, b) => a.name.localeCompare(b.name));
-    const next = flat[0]?.id ?? null;
+
+    const replacement = previous && this.containers.find((c) =>
+      !c.oneoff && c.project === previous.project && c.service === previous.service &&
+      (previous.number ? c.number === previous.number : c.name === previous.name));
+    const next = replacement?.id ?? this.containers.slice().sort((a, b) => a.name.localeCompare(b.name))[0]?.id ?? null;
     if (next === this.selectedId) return false;
     this.selectedId = next;
-    this.selectChanged();
+    this.selectChanged({ keepActionError: Boolean(previous) });
     return true;
   }
 
@@ -574,10 +596,11 @@ export default class DockerManager extends View {
       this.selectChanged();
     }
     this.readLogs(cx);
+    this.readBuildAvailability(cx);
     cx.notify();
   }
 
-  selectChanged() {
+  selectChanged({ keepActionError = false } = {}) {
     this.logs = [];
     this.logsSeq = 0;
     this.logsReady = false;
@@ -587,7 +610,9 @@ export default class DockerManager extends View {
     this.logKey = `logs-${this.selectedId ?? "none"}`;
     this.logsWait = true; // a read in flight for the old container is followed by this one
     this.confirmRemove = null;
-    this.actionError = null;
+    this.confirmRebuild = null;
+    this.applySelection = null;
+    if (!keepActionError) this.actionError = null;
     this.statsPrev = {};
   }
 
@@ -659,6 +684,7 @@ export default class DockerManager extends View {
         writeProjects(this.projects);
         this.rebuildGroups();
         this.actionError = null;
+        this.readBuildAvailability(cx);
       } catch (e) {
         this.actionError = `Cannot add Compose: ${e?.message ?? String(e)}`;
       } finally {
@@ -700,29 +726,78 @@ export default class DockerManager extends View {
     });
   }
 
-  rebuild(c, cx) {
-    const p = this.projects.find((x) => x.name === c.project);
+  composeProject(c) {
+    return this.projects.find((p) => p.name === c?.project);
+  }
+
+  readBuildAvailability(cx) {
+    const c = this.selected();
+    if (!c?.service || c.oneoff) return;
+    const project = this.composeProject(c);
+    if (!project) return;
+
+    let services = this.buildAvailability.get(project);
+    if (!services) {
+      services = new Map();
+      this.buildAvailability.set(project, services);
+    }
+    const service = c.service;
+    if (services.has(service)) return;
+    services.set(service, false);
+    cx.spawn(async (cx) => {
+      try {
+        const hasBuild = await serviceHasBuild(project, service);
+        if (hasBuild && this.buildAvailability.get(project) === services) {
+          services.set(service, true);
+          cx.notify();
+        }
+      } catch {
+        // Keep the button hidden when Compose cannot verify the configuration. Refresh retries.
+      }
+    });
+  }
+
+  rebuild(c, apply, cx) {
+    const p = this.composeProject(c);
     if (!p) {
       this.actionError = `Compose configuration for ${c.project} is unavailable.`;
       cx.notify();
       return;
     }
     if (this.projectBusy[p.name] || this.containers.some((item) => item.project === p.name && this.busy[item.id])) return;
+    this.confirmRebuild = null;
     this.projectBusy[p.name] = "Building…";
+    this.rebuildingServices.set(p.name, c.service);
     this.actionError = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const config = await call(actions.compose(p, ["config", "--format", "json", c.service]), PS_TIMEOUT);
-        if (config.code !== 0) throw new Error(actions.explain(config).text);
-        const model = JSON.parse(config.stdout);
-        if (!model.services?.[c.service]?.build) throw new Error(`Service ${c.service} has no build configuration.`);
+        if (!await serviceHasBuild(p, c.service)) throw new Error(`Service ${c.service} has no build configuration.`);
         const answer = await call(actions.compose(p, ["build", c.service]), COMPOSE_TIMEOUT);
         if (answer.code !== 0) throw new Error(actions.explain(answer).text);
-        notify({ title: "Image rebuilt", body: `${p.name} / ${c.service}. Use Up to apply it.`, level: "info" });
+        const service = `${p.name} / ${c.service}`;
+        if (!apply) {
+          notify({ title: "Image rebuilt", body: `${service}. Use Up to apply it.`, level: "info" });
+          return;
+        }
+
+        this.rebuildingServices.delete(p.name);
+        if (this.selectedId === c.id) this.applySelection = c;
+        this.projectBusy[p.name] = APPLYING_LABEL;
+        cx.notify();
+        const applied = await call(actions.compose(p, [
+          "up", "-d", "--no-deps", "--no-build", "--pull", "never",
+          "--force-recreate", "--remove-orphans=false", c.service,
+        ]), COMPOSE_TIMEOUT);
+        if (applied.code !== 0) {
+          this.actionError = `Image rebuilt, but applying it failed: ${actions.explain(applied).text}`;
+          return;
+        }
+        notify({ title: "Image rebuilt and applied", body: service, level: "info" });
       } catch (e) {
         this.actionError = `Rebuild failed: ${e?.message ?? String(e)}`;
       } finally {
+        this.rebuildingServices.delete(p.name);
         delete this.projectBusy[p.name];
         this.readNow(cx);
       }
@@ -732,7 +807,17 @@ export default class DockerManager extends View {
   // Event contexts expire after await; the spawned task has its own context.
   act(kind, c, cx) {
     if (!c) return;
-    if (kind === "rebuild") return this.rebuild(c, cx);
+    if (kind === "rebuild") {
+      if (this.busy[c.id] || this.projectBusy[c.project]) return;
+      this.confirmRemove = null;
+      this.confirmRebuild = c.id;
+      cx.notify();
+      return;
+    }
+    if (kind === "build-only" || kind === "build-apply") {
+      if (this.confirmRebuild !== c.id) return;
+      return this.rebuild(c, kind === "build-apply", cx);
+    }
     if (kind === "shell") return this.openShell(c);
     if (kind === "logs-terminal") return this.openLogsTerminal(c);
     const cmd = {
@@ -751,6 +836,7 @@ export default class DockerManager extends View {
     this.busy[c.id] = { kind, label: busyWord(kind), fake, undo, token };
     this.actionError = null;
     this.confirmRemove = null;
+    this.confirmRebuild = null;
     cx.notify();
 
     cx.spawn(async (cx) => {
@@ -792,6 +878,9 @@ export default class DockerManager extends View {
 
   refresh(cx) {
     this.logsWait = false;
+    this.confirmRebuild = null;
+    this.buildAvailability = new WeakMap();
+    this.readBuildAvailability(cx);
     this.readNow(cx);
     this.readLogs(cx);
     this.readColima(cx);
@@ -806,11 +895,13 @@ export default class DockerManager extends View {
       level: "info",
       timeout: 6000,
     });
+    this.closeSelf();
   }
 
   openLogsTerminal(c) {
     const name = c.name.replace(/^\//, "");
     run("tab.new", { name: `${name} · logs`, argv: ["docker", "logs", "-f", "--tail", "500", c.id] });
+    this.closeSelf();
   }
 
   // Herdr provides no clipboard write; show selectable text in a notification.
@@ -825,6 +916,8 @@ export default class DockerManager extends View {
     const mono = s?.font_family ?? "JetBrains Mono";
     const monoSize = Math.max(10, (Number(s?.font_size) || 12) - 1);
     const sel = this.selected();
+    const project = this.composeProject(sel);
+    const rebuilding = Boolean(sel?.service && this.rebuildingServices.get(sel.project) === sel.service);
     const logPrefs = logPreferences(this.logPreferences, sel?.name);
     const busyIds = {};
     for (const [id, b] of Object.entries(this.busy)) busyIds[id] = b.label;
@@ -904,12 +997,16 @@ export default class DockerManager extends View {
               busy: Boolean(this.busy[sel.id] || this.projectBusy[sel.project]),
               busyLabel: this.busy[sel.id]?.label ?? this.projectBusy[sel.project] ?? null,
               composeStarting: this.projectBusy[sel.project] === STARTING_LABEL,
+              canRebuild: rebuilding || this.buildAvailability.get(project)?.get(sel.service) === true,
+              rebuilding,
+              confirmingRebuild: this.confirmRebuild === sel.id,
               confirmingRemove: this.confirmRemove === sel.id,
               detailsHidden: this.detailsHidden,
               onToggleDetails: (cx) => { this.detailsHidden = !this.detailsHidden; cx.notify(); },
               home: home(),
               onAction: (kind, c, cx) => this.act(kind, c, cx),
               onConfirmRemove: (c, cx) => {
+                this.confirmRebuild = null;
                 this.confirmRemove = c.id;
                 cx.notify();
               },
@@ -961,7 +1058,9 @@ export default class DockerManager extends View {
   keys(e, cx) {
     if (this.colimaInputFocused) return;
     if (e.key === "escape") {
-      if (this.query) {
+      if (this.confirmRebuild !== null) {
+        this.confirmRebuild = null;
+      } else if (this.query) {
         this.query = "";
         if (this.searchInput) this.searchInput.replace("");
         this.rows = listRows(this.groups, { collapsed: this.collapsed });
@@ -1032,7 +1131,7 @@ function word(kind) {
 }
 
 function signature(containers) {
-  return containers.map((c) => `${c.id}\t${c.state}\t${c.status}\t${c.dot}\t${c.health ?? ""}\t${c.project}\t${c.service}\t${c.workdir}\t${c.configFiles}\t${c.environmentFile}`).join("\n");
+  return containers.map((c) => `${c.id}\t${c.name}\t${c.state}\t${c.status}\t${c.dot}\t${c.health ?? ""}\t${c.project}\t${c.service}\t${c.number}\t${c.workdir}\t${c.configFiles}\t${c.environmentFile}`).join("\n");
 }
 
 function statsSignature(stats) {
